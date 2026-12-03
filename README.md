@@ -1,85 +1,257 @@
-﻿# Terraform CI/CD Automation with GitHub Actions
+# Terraform CI/CD Automation with GitHub Actions
 
-## Project Overview
+## 1. Project Overview
 
-This project demonstrates automated AWS infrastructure management
-using Terraform and GitHub Actions.
+This project demonstrates an automated Terraform infrastructure workflow using GitHub Actions and AWS.
 
-The CI pipeline automates Terraform formatting, initialization,
-validation and planning. AWS authentication uses GitHub Actions
-OIDC without storing long-term AWS access keys.
+It implements continuous integration (CI), controlled continuous deployment (CD), AWS IAM OpenID Connect (OIDC) authentication, and Amazon S3 remote state management.
 
-A future deployment stage will introduce controlled Terraform Apply
-with manual approval.
+The infrastructure is provisioned using Terraform, while GitHub Actions automates validation, planning, and deployment.
 
-## Technologies
+## 2. Project Objectives
 
-- Terraform
-- GitHub Actions
-- Amazon Web Services (AWS)
-- AWS IAM OIDC
-- Amazon S3
-- Git and GitHub
-- Windows PowerShell
+- Automate Terraform validation using GitHub Actions.
+- Implement a secure GitHub Actions-to-AWS authentication process using OIDC.
+- Store Terraform state remotely in Amazon S3.
+- Separate Terraform planning and applying into different workflows.
+- Validate deployment inputs and saved plan artifacts before applying changes.
+- Apply infrastructure changes without storing long-lived AWS access keys in GitHub.
 
-## Architecture
+## 3. Technologies Used
 
-GitHub Repository
-    |
-    v
-GitHub Actions Workflow
-    |
-    v
-AWS IAM OIDC Authentication
-    |
-    v
-Terraform Initialization
-    |
-    v
-Terraform Format and Validate
-    |
-    v
-Terraform Plan
-    |
-    v
-AWS Infrastructure State in S3
+| Technology | Purpose |
+|---|---|
+| Terraform | Infrastructure as Code |
+| AWS | Cloud infrastructure |
+| Amazon VPC | Network infrastructure |
+| Amazon S3 | Remote Terraform state |
+| AWS IAM | Permissions and OIDC role |
+| GitHub Actions | CI/CD automation |
+| GitHub OIDC | Secure AWS authentication |
+| PowerShell | Local administration |
+| AWS CLI | AWS resource management |
 
-Future deployment stage:
-Terraform Apply with manual approval.
+## 4. Architecture
 
-## Project Structure
+The project uses three GitHub Actions workflows:
 
-- .github/workflows: GitHub Actions workflows
-- terraform: Terraform configuration files
-- iam: AWS IAM trust and permissions policies
-- docs: Architecture and technical documentation
-- reports: Section completion reports
-- evidence: Screenshots and execution evidence
+1. **Terraform CI** — automatically runs when relevant changes are pushed to the main branch.
+2. **Terraform CD Plan** — manually generates a Terraform execution plan and uploads it as an artifact.
+3. **Terraform CD Apply** — manually applies the saved plan after validating the confirmation and plan metadata.
 
-## AWS Configuration
+For the detailed architecture and diagrams, see [docs/architecture.md](docs/architecture.md).
 
-- Region: ap-southeast-2 (Sydney)
-- Remote state: Amazon S3
-- State locking: S3 native lockfile
-- Authentication: GitHub Actions OIDC
+## 5. AWS Infrastructure
 
-## Security
+Terraform provisions the following infrastructure in the AWS Asia Pacific (Sydney) region.
 
-- No long-term AWS access keys stored in GitHub.
-- GitHub OIDC trust is restricted to the main branch.
-- IAM permissions are scoped to the project's AWS networking
-  resources and Terraform remote state bucket.
-- S3 state bucket versioning and encryption are enabled.
+| Resource | Configuration |
+|---|---|
+| AWS Region | ap-southeast-2 |
+| VPC | 10.50.0.0/16 |
+| Public Subnet | 10.50.1.0/24 |
+| Availability Zone | ap-southeast-2a |
+| Internet Gateway | 1 |
+| Public Route Table | 1 |
+| Route Table Association | 1 |
+| Security Group | No inbound rules; outbound allowed |
+
+The project intentionally does not provision EC2 instances, NAT Gateways, or other compute resources. This keeps the infrastructure simple and minimizes ongoing AWS costs.
+
+## 6. Terraform Remote State
+
+Terraform state is stored remotely in Amazon S3.
+
+| Setting | Value |
+|---|---|
+| S3 Bucket | jared-cicd-terraform-state-366554472163-ap-southeast-2 |
+| State Key | terraform-cicd-automation/terraform.tfstate |
+| AWS Region | ap-southeast-2 |
+| Versioning | Enabled |
+| Server-side Encryption | AES256 |
+| Public Access Block | Enabled |
+| State Locking | Terraform native S3 lockfile |
+
+The backend uses `use_lockfile = true` to support state locking and reduce the risk of concurrent state modifications.
+
+## 7. AWS Authentication with GitHub OIDC
+
+GitHub Actions authenticates to AWS using OpenID Connect.
+
+An IAM role is configured with a trust policy restricted to this repository and the main branch.
+
+IAM Role:
+
+`GitHubActions-Terraform-CICD-Role`
+
+This approach avoids storing long-lived AWS access keys in GitHub repository secrets.
+
+The workflow assumes the IAM role when it needs to access AWS resources.
+
+## 8. CI/CD Workflows
+
+### 8.1 Terraform CI
+
+Workflow file:
+
+`.github/workflows/terraform-ci.yml`
+
+Triggers:
+- Push to the main branch when Terraform or workflow files change.
+- Manual workflow dispatch.
+
+Pipeline operations:
+- Checkout repository.
+- Set up Terraform.
+- Configure AWS credentials using OIDC.
+- Verify AWS identity.
+- Run Terraform format checks.
+- Initialize Terraform.
+- Validate Terraform configuration.
+- Generate a Terraform plan.
+
+The CI workflow validates the configuration and generates a plan. It does not apply infrastructure changes.
+
+### 8.2 Terraform CD Plan
+
+Workflow file:
+
+`.github/workflows/terraform-cd-plan.yml`
+
+This workflow is manually triggered.
+
+Pipeline operations:
+- Authenticate to AWS using OIDC.
+- Initialize and validate Terraform.
+- Generate a saved Terraform plan.
+- Upload the plan as a GitHub Actions artifact.
+
+The saved plan is retained for one day.
+
+### 8.3 Terraform CD Apply
+
+Workflow file:
+
+`.github/workflows/terraform-cd-apply.yml`
+
+This workflow is separately and manually triggered.
+
+Before applying the saved plan, it validates:
+- The confirmation input is exactly `APPLY`.
+- The supplied plan run ID refers to a successful workflow run.
+- The plan was generated by the expected CD Plan workflow.
+- The repository and branch are correct.
+- The plan artifact is available and has not expired.
+- The plan commit matches the current main branch.
+
+After validation, the workflow downloads the saved plan and applies it using Terraform.
+
+### 8.4 Deployment Approval Model
+
+The project uses a separate manual Plan and Apply workflow process to provide human control over deployment.
+
+The plan can be reviewed before the Apply workflow is manually triggered.
+
+**Limitation:** GitHub Free private repositories do not provide the native required-reviewer environment protection used for independent approval. The manual process implemented here should not be described as a separate enforced reviewer approval.
+
+## 9. Security Controls
+
+- GitHub Actions uses OIDC instead of long-lived AWS access keys.
+- The IAM trust policy restricts access to the intended repository and main branch.
+- IAM permissions are defined for the required Terraform operations and remote state access.
+- GitHub Actions permissions are explicitly configured.
+- Terraform state is stored remotely in an encrypted, versioned S3 bucket.
 - S3 public access is blocked.
+- Terraform state locking is enabled.
+- Local Terraform state, variable files, and sensitive files are excluded from Git tracking.
+- The Terraform-managed security group has no inbound rules.
 
-## Project Status
+## 10. Testing and Results
 
-- Section 1: Project Initialization – Completed
-- Section 2: Terraform Infrastructure – Completed
-- Section 3: S3 Remote Backend – Completed
-- Section 4: GitHub OIDC and IAM – Completed
-- Section 5: GitHub Actions CI Pipeline – In Progress
+The following tests were completed:
 
-Current workflow supports Terraform formatting, validation
-and planning. Terraform Apply and deployment approval will
-be implemented in a later stage.
+| Test | Result |
+|---|---|
+| Terraform format check | Passed |
+| Terraform initialization | Passed |
+| Terraform validation | Passed |
+| GitHub Actions CI workflow | Passed |
+| GitHub Actions CD Plan workflow | Passed |
+| GitHub Actions CD Apply workflow | Passed |
+| AWS OIDC authentication | Passed |
+| Terraform state verification | Passed |
+| Final Terraform plan | No changes |
+
+The CD Apply workflow successfully applied the saved plan.
+
+The final apply was a no-change deployment test: Terraform reported zero resources added, changed, or destroyed. It verified the deployment workflow without modifying the existing infrastructure.
+
+## 11. Project Structure
+
+```text
+terraform-cicd-automation/
+|
++-- .github/
+|   +-- workflows/
+|       +-- terraform-ci.yml
+|       +-- terraform-cd-plan.yml
+|       +-- terraform-cd-apply.yml
+|
++-- docs/
+|   +-- architecture.md
+|
++-- evidence/
+|
++-- iam/
+|   +-- github-actions-terraform-policy.json
+|   +-- github-oidc-trust-policy.json
+|
++-- reports/
+|   +-- section-01-project-initialization.md
+|   +-- section-02-terraform-deployment.md
+|   +-- section-03-s3-remote-backend.md
+|   +-- section-04-github-oidc-setup.md
+|   +-- section-05-github-actions-ci.md
+|   +-- section-06-terraform-cd.md
+|
++-- terraform/
+|   +-- .terraform.lock.hcl
+|   +-- backend.tf
+|   +-- main.tf
+|   +-- outputs.tf
+|   +-- variables.tf
+|
++-- .gitignore
++-- README.md
+```
+
+Local-only files such as `terraform.tfvars`, `.terraform/`, and Terraform state files are intentionally excluded from Git.
+
+## 12. Future Improvements
+
+Potential improvements include:
+
+- Add automated Terraform security scanning.
+- Introduce Checkov or tfsec into the CI pipeline.
+- Add cost estimation using Infracost.
+- Implement stronger independent deployment approval when supported by the GitHub plan.
+- Expand the Terraform infrastructure with private subnets and additional network components.
+- Add automated infrastructure drift detection.
+
+## 13. Project Completion Status
+
+| Section | Description | Status |
+|---|---|---|
+| 01 | Project Initialization | Completed |
+| 02 | Terraform Infrastructure Deployment | Completed |
+| 03 | S3 Remote Backend | Completed |
+| 04 | GitHub OIDC Setup | Completed |
+| 05 | GitHub Actions CI | Completed |
+| 06 | Terraform CD Plan and Apply | Completed |
+| 07 | Final Documentation and Portfolio Polish | Completed |
+
+## 14. Author
+
+**Jared Ortega**
+
+GitHub: [Jaredtest-hub](https://github.com/Jaredtest-hub)
