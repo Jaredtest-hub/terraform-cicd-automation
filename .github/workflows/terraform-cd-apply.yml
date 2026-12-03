@@ -1,0 +1,124 @@
+﻿name: Terraform CD - Apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_run_id:
+        description: "GitHub Actions run ID from the successful Terraform CD Plan workflow"
+        required: true
+        type: string
+
+      confirmation:
+        description: "Type APPLY to confirm infrastructure deployment"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+jobs:
+  terraform-apply:
+    name: Apply Reviewed Terraform Plan
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: terraform
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate deployment confirmation
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          if [ "$CONFIRMATION" != "APPLY" ]; then
+            echo "Deployment confirmation must be exactly APPLY."
+            exit 1
+          fi
+
+      - name: Verify plan run ID and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if ! [[ "$PLAN_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "Invalid plan run ID."
+            exit 1
+          fi
+
+          RUN=$(gh api "repos/$REPOSITORY/actions/runs/$PLAN_RUN_ID")
+
+          if ! echo "$RUN" | jq -e --arg repo "$REPOSITORY" '
+            .status == "completed" and
+            .conclusion == "success" and
+            .event == "workflow_dispatch" and
+            .head_branch == "main" and
+            (.path | startswith(".github/workflows/terraform-cd-plan.yml")) and
+            .head_repository.full_name == $repo
+          ' > /dev/null; then
+            echo "The supplied run is not a valid successful CD Plan run."
+            exit 1
+          fi
+
+          gh api "repos/$REPOSITORY/actions/runs/$PLAN_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "terraform-plan" and .expired == false) | .name' \
+            | grep -qx "terraform-plan"
+
+          echo "Verified successful CD Plan run and available artifact."
+
+      - name: Verify plan commit matches current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+        run: |
+          PLAN_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$PLAN_RUN_ID" --jq '.head_sha')
+          CURRENT_SHA=$(git rev-parse HEAD)
+
+          if [ "$PLAN_SHA" != "$CURRENT_SHA" ]; then
+            echo "The plan was created from a different commit."
+            echo "Generate a fresh Terraform CD Plan before applying."
+            exit 1
+          fi
+
+      - name: Download Terraform Plan Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan
+          path: terraform
+          run-id: ${{ inputs.plan_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+
+      - name: Verify Terraform Plan Artifact
+        run: |
+          if [ ! -s tfplan ]; then
+            echo "Terraform plan artifact is missing or empty."
+            exit 1
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.1
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-southeast-2
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Terraform Apply Reviewed Plan
+        run: terraform apply -input=false -no-color tfplan
