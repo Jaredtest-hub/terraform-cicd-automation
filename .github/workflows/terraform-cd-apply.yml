@@ -108,9 +108,6 @@ jobs:
         with:
           terraform_version: 1.17.1
 
-      - name: Terraform Init
-        run: terraform init -input=false
-
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -119,6 +116,9 @@ jobs:
 
       - name: Verify AWS identity
         run: aws sts get-caller-identity
+
+      - name: Terraform Init
+        run: terraform init -input=false
 
       - name: Terraform Apply Reviewed Plan
         run: terraform apply -input=false -no-color tfplan
