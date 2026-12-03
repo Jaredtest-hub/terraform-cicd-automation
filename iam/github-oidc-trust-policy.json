@@ -10,7 +10,7 @@
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:Jaredtest-hub/terraform-cicd-automation:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub": "repo:Jaredtest-hub@356154205/terraform-cicd-automation@1481504904:ref:refs/heads/main"
         }
       }
     }
